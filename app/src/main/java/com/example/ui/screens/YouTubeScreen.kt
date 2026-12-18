@@ -139,7 +139,10 @@ fun YouTubeScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        SampleAiNoticeBanner(isLiveGeminiConnected = isLiveGeminiConnected)
+        SampleAiNoticeBanner(
+            isLiveGeminiConnected = isLiveGeminiConnected,
+            onOpenSettings = onOpenSettings
+        )
         Spacer(modifier = Modifier.height(8.dp))
 
         TabRow(selectedTabIndex = selectedTab, containerColor = CosmicSurfaceHigh) {
@@ -419,7 +422,7 @@ fun YouTubeScreen(
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Kiara 16:9 Thumbnail Designer", style = MaterialTheme.typography.titleMedium, color = AmberWarning)
                                 Text(
-                                    "1280x720 high-contrast PNG thumbnails with bold readable text. (Note: AI photographic image backgrounds require enabling Firebase AI Logic.)",
+                                    "1280x720 high-contrast PNG thumbnails with bold readable text and brand neon accents.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary
                                 )

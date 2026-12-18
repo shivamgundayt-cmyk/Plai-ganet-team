@@ -192,6 +192,8 @@ fun PriyaApp(
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val mainMessages by viewModel.mainMessages.collectAsStateWithLifecycle()
     val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
+    val isLiveGeminiConnected by viewModel.isLiveGeminiConnected.collectAsStateWithLifecycle()
+    val activeSpeakerId by viewModel.activeSpeakerId.collectAsStateWithLifecycle()
 
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     val agentConfigs by viewModel.agentConfigs.collectAsStateWithLifecycle()
@@ -258,7 +260,7 @@ fun PriyaApp(
                     rmsLevel = rmsLevel,
                     partialTranscript = partialTranscript,
                     hasMicPermission = hasMicPermission,
-                    isLiveGeminiConnected = viewModel.isLiveGeminiConnected,
+                    isLiveGeminiConnected = isLiveGeminiConnected,
                     messages = mainMessages,
                     onRequestMicPermission = {
                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -279,14 +281,17 @@ fun PriyaApp(
                     agentConfigs = agentConfigs,
                     selectedAgentId = selectedAgentId,
                     selectedAgentMessages = selectedAgentMessages,
-                    isLiveGeminiConnected = viewModel.isLiveGeminiConnected,
+                    isLiveGeminiConnected = isLiveGeminiConnected,
+                    activeSpeakerId = activeSpeakerId,
                     researchLoading = researchLoading,
                     researchResults = researchResults,
                     researchBrief = researchBrief,
                     onSelectAgent = viewModel::selectAgent,
                     onSendDirectMessage = viewModel::sendAgentDirectMessage,
                     onSubmitCoaching = viewModel::submitAgentFeedback,
-                    onRunResearch = viewModel::runWebResearch
+                    onRunResearch = viewModel::runWebResearch,
+                    onTestAgentVoice = viewModel::testAgentVoice,
+                    onOpenSettings = { viewModel.navigateTo(PriyaSection.SETTINGS) }
                 )
 
                 PriyaSection.TASKS -> TaskManagerScreen(
@@ -298,7 +303,7 @@ fun PriyaApp(
 
                 PriyaSection.YOUTUBE -> YouTubeScreen(
                     settings = settings,
-                    isLiveGeminiConnected = viewModel.isLiveGeminiConnected,
+                    isLiveGeminiConnected = isLiveGeminiConnected,
                     ytLoading = ytLoading,
                     ytStats = ytStats,
                     ytComments = ytComments,
@@ -324,7 +329,7 @@ fun PriyaApp(
 
                 PriyaSection.INSTAGRAM -> InstagramScreen(
                     settings = settings,
-                    isLiveGeminiConnected = viewModel.isLiveGeminiConnected,
+                    isLiveGeminiConnected = isLiveGeminiConnected,
                     igLoading = igLoading,
                     igProfile = igProfile,
                     igMedia = igMedia,
@@ -387,7 +392,9 @@ fun PriyaApp(
                 PriyaSection.MEETINGS -> MeetingsScreen(
                     meetingMessages = meetingMessages,
                     isMeetingRunning = isMeetingRunning,
-                    onStartMeeting = { viewModel.startTeamMeeting(speakTurns = true) }
+                    activeSpeakerId = activeSpeakerId,
+                    onStartMeeting = { viewModel.startTeamMeeting(speakTurns = true) },
+                    onStopMeeting = viewModel::stopTeamMeeting
                 )
 
                 PriyaSection.REPORTS -> ReportsScreen(
@@ -400,7 +407,7 @@ fun PriyaApp(
                     availableVoices = availableVoices,
                     hasMicPermission = hasMicPermission,
                     notificationAccessEnabled = notificationAccessEnabled,
-                    isLiveGeminiConnected = viewModel.isLiveGeminiConnected,
+                    isLiveGeminiConnected = isLiveGeminiConnected,
                     onRequestMicPermission = {
                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     },

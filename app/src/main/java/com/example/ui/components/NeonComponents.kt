@@ -220,10 +220,13 @@ fun AnimatedPriyaAvatar(
 @Composable
 fun SampleAiNoticeBanner(
     isLiveGeminiConnected: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenSettings: (() -> Unit)? = null
 ) {
     if (isLiveGeminiConnected) return
     Surface(
+        onClick = { onOpenSettings?.invoke() },
+        enabled = onOpenSettings != null,
         modifier = modifier.fillMaxWidth(),
         color = AmberWarning.copy(alpha = 0.12f),
         shape = RoundedCornerShape(14.dp),

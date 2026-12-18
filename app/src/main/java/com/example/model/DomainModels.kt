@@ -135,7 +135,8 @@ data class UserSettings(
     val youtubeAccessToken: String = "",
     val youtubeChannelId: String = "",
     val instagramAccessToken: String = "",
-    val instagramAccountId: String = ""
+    val instagramAccountId: String = "",
+    val geminiApiKey: String = ""
 )
 
 data class AccessValidationResult(

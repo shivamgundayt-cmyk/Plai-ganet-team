@@ -234,7 +234,10 @@ fun HomeScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        SampleAiNoticeBanner(isLiveGeminiConnected = isLiveGeminiConnected)
+        SampleAiNoticeBanner(
+            isLiveGeminiConnected = isLiveGeminiConnected,
+            onOpenSettings = onOpenSettings
+        )
 
         // Center Hero Avatar & Conversation Feed
         LazyColumn(

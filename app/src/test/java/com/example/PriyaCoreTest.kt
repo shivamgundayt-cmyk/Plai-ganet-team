@@ -6,12 +6,14 @@ import com.example.data.AccessKeyRepository
 import com.example.data.PlaceholderAiRepository
 import com.example.data.PriyaCommandAction
 import com.example.data.PriyaDatabase
+import com.example.data.resolveGeminiApiKey
 import com.example.model.PriyaTeamRegistry
 import com.example.model.UserSettings
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -64,7 +66,6 @@ class PriyaCoreTest {
         assertFalse(deactivatedRes.isValid)
         assertEquals("Key Deactivated", deactivatedRes.statusTitle)
 
-        // Force expiration check
         db.priyaDao().upsertAccessKey(
             issued.copy(active = true, expiresAtMillis = System.currentTimeMillis() - 60_000L)
         )
@@ -74,7 +75,7 @@ class PriyaCoreTest {
     }
 
     @Test
-    fun hindiCommandRoutingWorksAndMarksSampleAiWhereApplicable() = runTest {
+    fun hindiCommandRoutingDoesNotEchoUserCommandAndAllAgentsHaveDistinctVoiceSlots() = runTest {
         val settings = UserSettings()
 
         val meetingRes = aiRepo.routeAndRespond(
@@ -101,7 +102,15 @@ class PriyaCoreTest {
             agentConfigs = emptyMap(),
             recentHistory = emptyList()
         )
-        assertTrue(openEndedRes.isSampleAi)
-        assertTrue(openEndedRes.replyText.contains("Sample AI"))
+        assertFalse(openEndedRes.replyText.contains("Mujhe next week ka content calendar batao"))
+        assertFalse(openEndedRes.replyText.contains("Firebase", ignoreCase = true))
+
+        val voiceSlots = PriyaTeamRegistry.allAgents.map { it.voiceSlotIndex }.toSet()
+        assertEquals(8, voiceSlots.size)
+        assertNotEquals(PriyaTeamRegistry.priya.pitchMultiplier, PriyaTeamRegistry.meera.pitchMultiplier)
+        assertNotEquals(PriyaTeamRegistry.riya.pitchMultiplier, PriyaTeamRegistry.sana.pitchMultiplier)
+
+        val resolvedFromUser = resolveGeminiApiKey(UserSettings(geminiApiKey = "AIzaTestUserKey"))
+        assertEquals("AIzaTestUserKey", resolvedFromUser)
     }
 }

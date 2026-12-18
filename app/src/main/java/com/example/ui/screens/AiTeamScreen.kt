@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -76,13 +77,16 @@ fun AiTeamScreen(
     selectedAgentId: String,
     selectedAgentMessages: List<ChatMessageEntity>,
     isLiveGeminiConnected: Boolean,
+    activeSpeakerId: String?,
     researchLoading: Boolean,
     researchResults: List<WebResearchSummary>,
     researchBrief: String?,
     onSelectAgent: (String) -> Unit,
     onSendDirectMessage: (AiAgentProfile, String) -> Unit,
     onSubmitCoaching: (AiAgentProfile, String, String) -> Unit,
-    onRunResearch: (String) -> Unit
+    onRunResearch: (String) -> Unit,
+    onTestAgentVoice: (AiAgentProfile) -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     var openedAgent by remember { mutableStateOf<AiAgentProfile?>(null) }
     var showResearchSheet by remember { mutableStateOf(false) }
@@ -119,7 +123,10 @@ fun AiTeamScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        SampleAiNoticeBanner(isLiveGeminiConnected = isLiveGeminiConnected)
+        SampleAiNoticeBanner(
+            isLiveGeminiConnected = isLiveGeminiConnected,
+            onOpenSettings = onOpenSettings
+        )
         Spacer(modifier = Modifier.height(10.dp))
 
         LazyColumn(
@@ -129,6 +136,7 @@ fun AiTeamScreen(
             items(PriyaTeamRegistry.allAgents, key = { it.id }) { agent ->
                 val cfg = agentConfigs[agent.id]
                 val score = cfg?.qualityScore ?: 92
+                val isSpeakingNow = activeSpeakerId == agent.id
                 NeonCard(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -137,7 +145,7 @@ fun AiTeamScreen(
                             openedAgent = agent
                         }
                         .testTag("agent_card_${agent.id}"),
-                    borderColor = agent.accentColor.copy(alpha = 0.55f)
+                    borderColor = if (isSpeakingNow) NeonCyan else agent.accentColor.copy(alpha = 0.55f)
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
@@ -150,7 +158,7 @@ fun AiTeamScreen(
                             modifier = Modifier
                                 .size(64.dp)
                                 .clip(CircleShape)
-                                .border(2.dp, agent.accentColor, CircleShape)
+                                .border(2.dp, if (isSpeakingNow) NeonCyan else agent.accentColor, CircleShape)
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -163,16 +171,17 @@ fun AiTeamScreen(
                                     text = "${agent.name} • ${agent.roleTitle}",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Surface(
                                     color = agent.accentColor.copy(alpha = 0.16f),
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
                                     Text(
-                                        text = "$score% Quality",
+                                        text = if (isSpeakingNow) "Speaking..." else "$score% Quality",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = agent.accentColor,
+                                        color = if (isSpeakingNow) NeonCyan else agent.accentColor,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
@@ -184,19 +193,38 @@ fun AiTeamScreen(
                                 color = TextSecondary
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.RecordVoiceOver,
-                                    contentDescription = null,
-                                    tint = NeonCyan,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "${agent.voiceProfileName} • ${agent.department.title}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = NeonCyan
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.RecordVoiceOver,
+                                        contentDescription = null,
+                                        tint = NeonCyan,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "${agent.voiceProfileName} • ${agent.pitchMultiplier}x",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NeonCyan
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onTestAgentVoice(agent) },
+                                    modifier = Modifier.testTag("test_voice_${agent.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VolumeUp,
+                                        contentDescription = "Test ${agent.name} voice",
+                                        tint = if (isSpeakingNow) EmeraldOnline else NeonCyan
+                                    )
+                                }
                             }
                         }
                     }
@@ -223,20 +251,34 @@ fun AiTeamScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painter = painterResource(id = agent.avatarRes),
-                        contentDescription = agent.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .border(1.5.dp, agent.accentColor, CircleShape)
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(agent.name, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-                        Text(agent.roleTitle, style = MaterialTheme.typography.bodyMedium, color = agent.accentColor)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Image(
+                            painter = painterResource(id = agent.avatarRes),
+                            contentDescription = agent.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .border(1.5.dp, agent.accentColor, CircleShape)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(agent.name, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                            Text(agent.roleTitle, style = MaterialTheme.typography.bodyMedium, color = agent.accentColor)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onTestAgentVoice(agent) },
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Voice", color = NeonCyan)
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))

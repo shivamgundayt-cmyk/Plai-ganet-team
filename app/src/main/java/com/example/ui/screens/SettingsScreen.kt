@@ -19,10 +19,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -41,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.model.PersonalityMode
 import com.example.model.UserSettings
@@ -84,6 +89,8 @@ fun SettingsScreen(
     var ytChannelId by remember(settings.youtubeChannelId) { mutableStateOf(settings.youtubeChannelId) }
     var igToken by remember(settings.instagramAccessToken) { mutableStateOf(settings.instagramAccessToken) }
     var igAccountId by remember(settings.instagramAccountId) { mutableStateOf(settings.instagramAccountId) }
+    var geminiApiKey by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
+    var showGeminiKey by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -258,16 +265,35 @@ fun SettingsScreen(
             }
         }
 
-        // Social & Backend Config
+        // Gemini API Key & Social Backend Config
         item {
             NeonCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Social APIs, Website & AI Brain Status", style = MaterialTheme.typography.titleMedium, color = NeonCyan)
+                    Text("Gemini AI Brain & Social APIs", style = MaterialTheme.typography.titleMedium, color = NeonCyan)
                     Text(
-                        text = if (isLiveGeminiConnected) "Gemini AI Brain: Connected via Firebase AI Logic"
-                        else "Gemini AI Brain: Sample AI Mode (Firebase setup declined — enable Firebase AI Logic for live Gemini without client API keys).",
+                        text = if (isLiveGeminiConnected) "Gemini 2.5 Flash: Live & Connected"
+                        else "Apni Gemini API Key niche field mein paste karein aur SAVE SETTINGS dabayein (ya AI Studio Secrets panel mein GEMINI_API_KEY set karein).",
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (isLiveGeminiConnected) EmeraldOnline else TextSecondary
+                    )
+                    OutlinedTextField(
+                        value = geminiApiKey,
+                        onValueChange = { geminiApiKey = it },
+                        label = { Text("Gemini API Key (AIza...)") },
+                        placeholder = { Text("Yahan apni Gemini API Key paste karein") },
+                        visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                                Icon(
+                                    imageVector = if (showGeminiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showGeminiKey) "Hide key" else "Show key"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gemini_api_key_input"),
+                        singleLine = true
                     )
                     OutlinedTextField(value = ytToken, onValueChange = { ytToken = it }, label = { Text("YouTube OAuth Access Token") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(value = ytChannelId, onValueChange = { ytChannelId = it }, label = { Text("YouTube Channel ID (Optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
@@ -298,7 +324,8 @@ fun SettingsScreen(
                             youtubeAccessToken = ytToken.trim(),
                             youtubeChannelId = ytChannelId.trim(),
                             instagramAccessToken = igToken.trim(),
-                            instagramAccountId = igAccountId.trim()
+                            instagramAccountId = igAccountId.trim(),
+                            geminiApiKey = geminiApiKey.trim()
                         )
                     )
                 },

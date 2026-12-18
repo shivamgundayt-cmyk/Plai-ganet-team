@@ -129,7 +129,10 @@ fun InstagramScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        SampleAiNoticeBanner(isLiveGeminiConnected = isLiveGeminiConnected)
+        SampleAiNoticeBanner(
+            isLiveGeminiConnected = isLiveGeminiConnected,
+            onOpenSettings = onOpenSettings
+        )
         Spacer(modifier = Modifier.height(8.dp))
 
         TabRow(selectedTabIndex = selectedTab, containerColor = CosmicSurfaceHigh) {

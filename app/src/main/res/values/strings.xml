@@ -9,5 +9,5 @@
     <string name="login_button">LOGIN</string>
     <string name="generate_key_button">GENERATE KEY</string>
     <string name="more_options">MORE OPTIONS</string>
-    <string name="ai_placeholder_notice">Sample AI Mode active — Enable Firebase to connect live Gemini AI &amp; Thumbnail Generation.</string>
+    <string name="ai_placeholder_notice">Gemini API Key missing — Settings mein apni Gemini API Key paste karein (tap here).</string>
 </resources>

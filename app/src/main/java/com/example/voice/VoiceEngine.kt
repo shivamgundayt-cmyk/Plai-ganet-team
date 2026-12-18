@@ -12,8 +12,11 @@ import android.speech.tts.Voice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
 
 class VoiceEngine(private val context: Context) {
     private var tts: TextToSpeech? = null
@@ -38,7 +41,8 @@ class VoiceEngine(private val context: Context) {
     private val _voiceStatusMessage = MutableStateFlow<String?>(null)
     val voiceStatusMessage: StateFlow<String?> = _voiceStatusMessage.asStateFlow()
 
-    private var onSpeakCompleteCallback: (() -> Unit)? = null
+    private var distinctVoicePool: List<Voice> = emptyList()
+    private val utteranceCallbacks = ConcurrentHashMap<String, () -> Unit>()
 
     init {
         initTts()
@@ -54,17 +58,21 @@ class VoiceEngine(private val context: Context) {
                 if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                     engine.setLanguage(Locale("en", "IN"))
                 }
-                val voices = engine.voices
+                val allIndianOrHindi = engine.voices
                     ?.filter { v ->
-                        v.locale.language in listOf("hi", "en") && !v.isNetworkConnectionRequired
+                        (v.locale.language == "hi" || (v.locale.language == "en" && v.locale.country == "IN") || v.locale.language == "en") &&
+                            !v.isNetworkConnectionRequired
                     }
-                    ?.sortedByDescending { v ->
-                        val lower = v.name.lowercase()
-                        "female" in lower || "-hin-" in lower || "-in-" in lower
-                    }
-                    ?.map { it.name }
+                    ?.sortedWith(
+                        compareByDescending<Voice> { it.locale.language == "hi" }
+                            .thenByDescending { "female" in it.name.lowercase() || "sfg" in it.name.lowercase() || "hia" in it.name.lowercase() }
+                            .thenBy { it.name }
+                    )
                     .orEmpty()
-                _availableVoices.value = voices
+
+                val hiPool = allIndianOrHindi.filter { it.locale.language == "hi" }
+                distinctVoicePool = if (hiPool.isNotEmpty()) hiPool else allIndianOrHindi
+                _availableVoices.value = allIndianOrHindi.map { it.name }
 
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
@@ -73,15 +81,24 @@ class VoiceEngine(private val context: Context) {
 
                     override fun onDone(utteranceId: String?) {
                         _isSpeaking.value = false
-                        onSpeakCompleteCallback?.invoke()
-                        onSpeakCompleteCallback = null
+                        if (utteranceId != null) {
+                            utteranceCallbacks.remove(utteranceId)?.invoke()
+                        }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         _isSpeaking.value = false
-                        onSpeakCompleteCallback?.invoke()
-                        onSpeakCompleteCallback = null
+                        if (utteranceId != null) {
+                            utteranceCallbacks.remove(utteranceId)?.invoke()
+                        }
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        _isSpeaking.value = false
+                        if (utteranceId != null) {
+                            utteranceCallbacks.remove(utteranceId)?.invoke()
+                        }
                     }
                 })
             } else {
@@ -90,12 +107,61 @@ class VoiceEngine(private val context: Context) {
         }
     }
 
+    private fun sanitizeForSpeech(text: String): String {
+        return text
+            .replace(Regex("\\[[^\\]]*Sample AI[^\\]]*\\]"), "")
+            .replace(Regex("\\[[^\\]]*Gemini Key[^\\]]*\\]"), "")
+            .replace("**", "")
+            .trim()
+    }
+
+    private fun applyVoiceParameters(
+        engine: TextToSpeech,
+        localeTag: String,
+        pitch: Float,
+        rate: Float,
+        preferredVoiceName: String,
+        agentVoiceSlot: Int
+    ) {
+        val locale = Locale.forLanguageTag(localeTag)
+        val langResult = engine.setLanguage(locale)
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            engine.setLanguage(Locale("en", "IN"))
+        }
+
+        val voices = engine.voices?.toList().orEmpty()
+        val chosenVoice: Voice? = when {
+            agentVoiceSlot > 0 && distinctVoicePool.isNotEmpty() -> {
+                distinctVoicePool[agentVoiceSlot % distinctVoicePool.size]
+            }
+            preferredVoiceName.isNotBlank() -> {
+                voices.firstOrNull { it.name == preferredVoiceName }
+            }
+            distinctVoicePool.isNotEmpty() -> {
+                distinctVoicePool[0]
+            }
+            else -> {
+                voices.firstOrNull { v ->
+                    v.locale.language == locale.language &&
+                        ("female" in v.name.lowercase() || "sfg" in v.name.lowercase() || "hin" in v.name.lowercase())
+                }
+            }
+        }
+        if (chosenVoice != null) {
+            engine.voice = chosenVoice
+        }
+
+        engine.setPitch(pitch.coerceIn(0.65f, 1.65f))
+        engine.setSpeechRate(rate.coerceIn(0.7f, 1.55f))
+    }
+
     fun speak(
         text: String,
         localeTag: String = "hi-IN",
         pitch: Float = 1.05f,
         rate: Float = 1.0f,
         preferredVoiceName: String = "",
+        agentVoiceSlot: Int = 0,
         onDone: (() -> Unit)? = null
     ) {
         val engine = tts
@@ -103,51 +169,76 @@ class VoiceEngine(private val context: Context) {
             onDone?.invoke()
             return
         }
-        val cleanText = text
-            .replace("[Sample AI — Enable Firebase for live Gemini]", "")
-            .replace("[Sample AI]", "")
-            .trim()
+        val cleanText = sanitizeForSpeech(text)
         if (cleanText.isEmpty()) {
             onDone?.invoke()
             return
         }
 
-        val locale = Locale.forLanguageTag(localeTag)
-        val langResult = engine.setLanguage(locale)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            engine.setLanguage(Locale("en", "IN"))
-        }
+        applyVoiceParameters(
+            engine = engine,
+            localeTag = localeTag,
+            pitch = pitch,
+            rate = rate,
+            preferredVoiceName = preferredVoiceName,
+            agentVoiceSlot = agentVoiceSlot
+        )
 
-        if (preferredVoiceName.isNotBlank()) {
-            engine.voices?.firstOrNull { it.name == preferredVoiceName }?.let { v: Voice ->
-                engine.voice = v
-            }
-        } else {
-            // Prefer a female Hindi/Indian voice automatically if available
-            val femaleCandidate = engine.voices?.firstOrNull { v ->
-                v.locale.language == locale.language &&
-                    ("female" in v.name.lowercase() || "sfg" in v.name.lowercase() || "hin" in v.name.lowercase())
-            }
-            if (femaleCandidate != null) {
-                engine.voice = femaleCandidate
-            }
-        }
-
-        engine.setPitch(pitch.coerceIn(0.6f, 1.6f))
-        engine.setSpeechRate(rate.coerceIn(0.6f, 1.6f))
-        onSpeakCompleteCallback = onDone
         val utteranceId = UUID.randomUUID().toString()
-        engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        if (onDone != null) {
+            utteranceCallbacks[utteranceId] = onDone
+        }
+        val result = engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        if (result == TextToSpeech.ERROR) {
+            utteranceCallbacks.remove(utteranceId)?.invoke()
+        }
+    }
+
+    suspend fun speakAndAwait(
+        text: String,
+        localeTag: String = "hi-IN",
+        pitch: Float = 1.05f,
+        rate: Float = 1.0f,
+        preferredVoiceName: String = "",
+        agentVoiceSlot: Int = 0
+    ) {
+        val engine = tts
+        val cleanText = sanitizeForSpeech(text)
+        if (!ttsReady || engine == null || cleanText.isEmpty()) return
+
+        suspendCancellableCoroutine { cont ->
+            applyVoiceParameters(
+                engine = engine,
+                localeTag = localeTag,
+                pitch = pitch,
+                rate = rate,
+                preferredVoiceName = preferredVoiceName,
+                agentVoiceSlot = agentVoiceSlot
+            )
+            val utteranceId = UUID.randomUUID().toString()
+            utteranceCallbacks[utteranceId] = {
+                if (cont.isActive) cont.resume(Unit)
+            }
+            cont.invokeOnCancellation {
+                utteranceCallbacks.remove(utteranceId)
+                engine.stop()
+                _isSpeaking.value = false
+            }
+            val result = engine.speak(cleanText, TextToSpeech.QUEUE_ADD, null, utteranceId)
+            if (result == TextToSpeech.ERROR) {
+                utteranceCallbacks.remove(utteranceId)
+                if (cont.isActive) cont.resume(Unit)
+            }
+        }
     }
 
     fun stopSpeaking() {
+        val pending = utteranceCallbacks.values.toList()
+        utteranceCallbacks.clear()
         tts?.stop()
         _isSpeaking.value = false
-        onSpeakCompleteCallback = null
+        pending.forEach { it.invoke() }
     }
-
-    fun isSpeechRecognitionAvailable(): Boolean =
-        SpeechRecognizer.isRecognitionAvailable(context)
 
     fun startListening(
         localeTag: String = "hi-IN",
@@ -206,7 +297,7 @@ class VoiceEngine(private val context: Context) {
                 _rmsLevel.value = 0f
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val spoken = matches?.firstOrNull().orEmpty().trim()
-                _partialTranscript.value = spoken
+                _partialTranscript.value = ""
                 if (spoken.isNotBlank()) {
                     onResult(spoken)
                 } else {
@@ -250,7 +341,7 @@ class VoiceEngine(private val context: Context) {
 
     fun release() {
         stopListening()
-        tts?.stop()
+        stopSpeaking()
         tts?.shutdown()
         tts = null
     }

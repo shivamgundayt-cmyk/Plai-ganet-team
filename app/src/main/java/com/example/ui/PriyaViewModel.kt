@@ -7,16 +7,17 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AccessKeyRepository
 import com.example.data.AiRepository
+import com.example.data.HybridGeminiAiRepository
 import com.example.data.InstagramCommentItem
 import com.example.data.InstagramContentPackage
 import com.example.data.InstagramMediaItem
 import com.example.data.InstagramProfileStats
-import com.example.data.PlaceholderAiRepository
 import com.example.data.PriyaCommandAction
 import com.example.data.PriyaDatabase
 import com.example.data.SettingsRepository
 import com.example.data.SocialAndWebRepository
 import com.example.data.WebResearchSummary
+import com.example.data.resolveGeminiApiKey
 import com.example.data.YouTubeChannelStats
 import com.example.data.YouTubeCommentItem
 import com.example.data.YouTubeContentPackage
@@ -44,6 +45,7 @@ import com.example.model.UserSettings
 import com.example.phone.PhoneControlEngine
 import com.example.phone.PriyaNotificationListenerService
 import com.example.voice.VoiceEngine
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -66,20 +68,22 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = db.priyaDao()
     private val settingsRepo = SettingsRepository(application)
     private val accessKeyRepo = AccessKeyRepository(dao)
-    private val aiRepo: AiRepository = PlaceholderAiRepository()
+    private val aiRepo: AiRepository = HybridGeminiAiRepository()
     private val socialWebRepo = SocialAndWebRepository()
     private val voiceEngine = VoiceEngine(application)
     private val videoStudioEngine = VideoStudioEngine(application)
     private val thumbnailEngine = ThumbnailStudioEngine(application)
     private val phoneEngine = PhoneControlEngine(application)
 
-    val isLiveGeminiConnected: Boolean = aiRepo.isLiveGeminiConnected
-
     val settings: StateFlow<UserSettings> = settingsRepo.settingsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = UserSettings()
     )
+
+    val isLiveGeminiConnected: StateFlow<Boolean> = settings
+        .map { resolveGeminiApiKey(it).isNotBlank() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     // Navigation & Login Gate
     private val _isUnlocked = MutableStateFlow(false)
@@ -213,6 +217,11 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isMeetingRunning = MutableStateFlow(false)
     val isMeetingRunning: StateFlow<Boolean> = _isMeetingRunning.asStateFlow()
+
+    private val _activeSpeakerId = MutableStateFlow<String?>(null)
+    val activeSpeakerId: StateFlow<String?> = _activeSpeakerId.asStateFlow()
+
+    private var meetingJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -362,6 +371,10 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopAllVoice() {
+        meetingJob?.cancel()
+        meetingJob = null
+        _isMeetingRunning.value = false
+        _activeSpeakerId.value = null
         voiceEngine.stopListening()
         voiceEngine.stopSpeaking()
         viewModelScope.launch {
@@ -571,16 +584,43 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun speakAsAgent(agent: AiAgentProfile, text: String, onDone: (() -> Unit)? = null) {
         val s = settings.value
-        val combinedPitch = (s.voicePitch * agent.pitchMultiplier).coerceIn(0.6f, 1.6f)
-        val combinedRate = (s.speechRate * agent.rateMultiplier).coerceIn(0.6f, 1.6f)
+        val combinedPitch = (s.voicePitch * agent.pitchMultiplier).coerceIn(0.65f, 1.65f)
+        val combinedRate = (s.speechRate * agent.rateMultiplier).coerceIn(0.7f, 1.55f)
+        _activeSpeakerId.value = agent.id
         voiceEngine.speak(
             text = text,
             localeTag = s.voiceLanguage.localeTag,
             pitch = combinedPitch,
             rate = combinedRate,
             preferredVoiceName = s.selectedVoiceName,
-            onDone = onDone
+            agentVoiceSlot = agent.voiceSlotIndex,
+            onDone = {
+                if (_activeSpeakerId.value == agent.id) {
+                    _activeSpeakerId.value = null
+                }
+                onDone?.invoke()
+            }
         )
+    }
+
+    private suspend fun speakAsAgentAndAwait(agent: AiAgentProfile, text: String) {
+        val s = settings.value
+        val combinedPitch = (s.voicePitch * agent.pitchMultiplier).coerceIn(0.65f, 1.65f)
+        val combinedRate = (s.speechRate * agent.rateMultiplier).coerceIn(0.7f, 1.55f)
+        _activeSpeakerId.value = agent.id
+        voiceEngine.speakAndAwait(
+            text = text,
+            localeTag = s.voiceLanguage.localeTag,
+            pitch = combinedPitch,
+            rate = combinedRate,
+            preferredVoiceName = s.selectedVoiceName,
+            agentVoiceSlot = agent.voiceSlotIndex
+        )
+    }
+
+    fun testAgentVoice(agent: AiAgentProfile) {
+        val intro = "Namaste ${settings.value.userName}! Main ${agent.name} hoon, aapki ${agent.roleTitle}. Meri awaaz aur department briefing ready hai."
+        speakAsAgent(agent, intro)
     }
 
     // --- AI Team & Coaching ---
@@ -608,7 +648,7 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
                     senderId = agent.id,
                     senderName = agent.name,
                     message = reply,
-                    isSampleAi = !isLiveGeminiConnected
+                    isSampleAi = !isLiveGeminiConnected.value
                 )
             )
             speakAsAgent(agent, reply)
@@ -873,7 +913,7 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun generateKiaraThumbnail(topic: String, headlineOverride: String, styleLabel: String) {
         viewModelScope.launch {
-            val concept = aiRepo.generateThumbnailConcept(topic, styleLabel)
+            val concept = aiRepo.generateThumbnailConcept(topic, styleLabel, settings.value)
             val finalHeadline = headlineOverride.ifBlank { concept.headlineText }
             val file = thumbnailEngine.createBrandedThumbnailPng(
                 headline = finalHeadline,
@@ -962,45 +1002,59 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startTeamMeeting(speakTurns: Boolean = true) {
         if (_isMeetingRunning.value) return
-        viewModelScope.launch {
-            _isMeetingRunning.value = true
-            dao.clearChannelMessages("meeting_room")
+        meetingJob = viewModelScope.launch {
+            try {
+                _isMeetingRunning.value = true
+                dao.clearChannelMessages("meeting_room")
 
-            val pendingCount = tasks.value.count {
-                it.status == TaskStatus.PENDING.name || it.status == TaskStatus.AWAITING_APPROVAL.name
-            }
-            val completedCount = tasks.value.count { it.status == TaskStatus.COMPLETED.name }
-            val ytSum = ytStats.value?.let {
-                "${it.channelTitle}: ${it.subscriberCount} subs, ${ytComments.value.size} comments."
-            } ?: "YouTube API token configured nahi hai (AI Content Studio active)."
-            val igSum = igProfile.value?.let {
-                "@${it.username}: ${it.followersCount} followers, ${igComments.value.size} comments."
-            } ?: "Instagram Graph token configured nahi hai (Drafts & Reels studio active)."
-
-            val turns = aiRepo.generateMeetingReports(
-                settings = settings.value,
-                pendingCount = pendingCount,
-                completedCount = completedCount,
-                ytSummary = ytSum,
-                igSummary = igSum
-            )
-
-            for (turn in turns) {
-                dao.insertMessage(
-                    ChatMessageEntity(
-                        channelId = "meeting_room",
-                        senderId = turn.agent.id,
-                        senderName = "${turn.agent.name} • ${turn.agent.roleTitle}",
-                        message = turn.statement
-                    )
-                )
-                if (speakTurns) {
-                    speakAsAgent(turn.agent, turn.statement)
+                val pendingCount = tasks.value.count {
+                    it.status == TaskStatus.PENDING.name || it.status == TaskStatus.AWAITING_APPROVAL.name
                 }
-                delay(420)
+                val completedCount = tasks.value.count { it.status == TaskStatus.COMPLETED.name }
+                val ytSum = ytStats.value?.let {
+                    "${it.channelTitle}: ${it.subscriberCount} subs, ${ytComments.value.size} comments."
+                } ?: "YouTube API token configured nahi hai (AI Content Studio active)."
+                val igSum = igProfile.value?.let {
+                    "@${it.username}: ${it.followersCount} followers, ${igComments.value.size} comments."
+                } ?: "Instagram Graph token configured nahi hai (Drafts & Reels studio active)."
+
+                val turns = aiRepo.generateMeetingReports(
+                    settings = settings.value,
+                    pendingCount = pendingCount,
+                    completedCount = completedCount,
+                    ytSummary = ytSum,
+                    igSummary = igSum
+                )
+
+                for (turn in turns) {
+                    dao.insertMessage(
+                        ChatMessageEntity(
+                            channelId = "meeting_room",
+                            senderId = turn.agent.id,
+                            senderName = "${turn.agent.name} • ${turn.agent.roleTitle}",
+                            message = turn.statement
+                        )
+                    )
+                    if (speakTurns) {
+                        speakAsAgentAndAwait(turn.agent, turn.statement)
+                        delay(250)
+                    } else {
+                        delay(200)
+                    }
+                }
+            } finally {
+                _activeSpeakerId.value = null
+                _isMeetingRunning.value = false
             }
-            _isMeetingRunning.value = false
         }
+    }
+
+    fun stopTeamMeeting() {
+        meetingJob?.cancel()
+        meetingJob = null
+        voiceEngine.stopSpeaking()
+        _activeSpeakerId.value = null
+        _isMeetingRunning.value = false
     }
 
     fun generateDailyReport(triggerSource: String = "MANUAL") {
@@ -1025,7 +1079,7 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
             } ?: "Instagram Graph token not connected yet. ${socialDrafts.value.count { it.platform == "INSTAGRAM" }} drafts queued."
 
             val errors = buildList {
-                if (!isLiveGeminiConnected) add("Firebase AI Logic disabled — AI features running in Sample AI Mode.")
+                if (!isLiveGeminiConnected.value) add("Gemini API Key missing — Settings mein Gemini API Key daalein live AI replies ke liye.")
                 if (ytError.value != null) add("YouTube: ${ytError.value}")
                 if (igError.value != null) add("Instagram: ${igError.value}")
                 if (!notificationAccessEnabled.value) add("Notification access not yet enabled in Android Settings.")
@@ -1043,7 +1097,7 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
                 completedTasksSummary = if (completed.isEmpty()) "Abhi koi completed task log nahi hua."
                 else completed.take(5).joinToString("\n") { "• ${it.title}" },
                 errorsAndProblems = errors,
-                recommendations = "1) Settings mein YouTube & Instagram tokens link karein live metrics ke liye.\n2) Firebase AI Logic enable karke live Gemini & Nano Banana thumbnails activate karein.",
+                recommendations = "1) Settings mein Gemini API Key add karein live AI brain ke liye.\n2) YouTube & Instagram tokens link karein live metrics ke liye.",
                 triggerSource = triggerSource
             )
             dao.insertDailyReport(report)

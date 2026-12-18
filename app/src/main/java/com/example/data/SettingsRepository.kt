@@ -35,6 +35,7 @@ class SettingsRepository(private val context: Context) {
         val YOUTUBE_CHANNEL_ID = stringPreferencesKey("youtube_channel_id")
         val INSTAGRAM_TOKEN = stringPreferencesKey("instagram_token")
         val INSTAGRAM_ACCOUNT_ID = stringPreferencesKey("instagram_account_id")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
     }
 
     val settingsFlow: Flow<UserSettings> = context.priyaDataStore.data.map { prefs ->
@@ -60,7 +61,8 @@ class SettingsRepository(private val context: Context) {
             youtubeAccessToken = prefs[Keys.YOUTUBE_TOKEN] ?: "",
             youtubeChannelId = prefs[Keys.YOUTUBE_CHANNEL_ID] ?: "",
             instagramAccessToken = prefs[Keys.INSTAGRAM_TOKEN] ?: "",
-            instagramAccountId = prefs[Keys.INSTAGRAM_ACCOUNT_ID] ?: ""
+            instagramAccountId = prefs[Keys.INSTAGRAM_ACCOUNT_ID] ?: "",
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: ""
         )
     }
 
@@ -83,6 +85,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.YOUTUBE_CHANNEL_ID] = settings.youtubeChannelId
             prefs[Keys.INSTAGRAM_TOKEN] = settings.instagramAccessToken
             prefs[Keys.INSTAGRAM_ACCOUNT_ID] = settings.instagramAccountId
+            prefs[Keys.GEMINI_API_KEY] = settings.geminiApiKey
         }
     }
 
