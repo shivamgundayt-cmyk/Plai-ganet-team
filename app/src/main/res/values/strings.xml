@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Priya AI</string>
+    <string name="notification_listener_label">Priya AI Notification Reader</string>
+    <string name="login_title">PRIYA AI</string>
+    <string name="login_subtitle">ACCESS KEY AUTHENTICATION GATEWAY</string>
+    <string name="login_access_key_hint">Enter Shivam Access Key (e.g. PRIYA-PRO-2026)</string>
+    <string name="login_save_key">Save Access Key</string>
+    <string name="login_button">LOGIN</string>
+    <string name="generate_key_button">GENERATE KEY</string>
+    <string name="more_options">MORE OPTIONS</string>
+    <string name="ai_placeholder_notice">Sample AI Mode active — Enable Firebase to connect live Gemini AI &amp; Thumbnail Generation.</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Priya AI",
+  "description": "Personal multi-agent Hindi and Hinglish AI organization, smart manager, media studio, and Android phone assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
