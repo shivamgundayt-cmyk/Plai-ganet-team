@@ -147,8 +147,9 @@ interface AiRepository {
 class HybridGeminiAiRepository(
     private val fallback: PlaceholderAiRepository = PlaceholderAiRepository(),
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(100, TimeUnit.SECONDS)
         .build()
 ) : AiRepository {
 
@@ -202,12 +203,19 @@ class HybridGeminiAiRepository(
                     .addHeader("x-goog-api-key", apiKey)
                     .post(body)
                     .build()
-                httpClient.newCall(request).execute().use { r ->
-                    lastCode = r.code
-                    raw = r.body?.string().orEmpty()
-                    ok = r.isSuccessful
+                try {
+                    httpClient.newCall(request).execute().use { r ->
+                        lastCode = r.code
+                        raw = r.body?.string().orEmpty()
+                        ok = r.isSuccessful
+                    }
+                } catch (e: java.io.IOException) {
+                    // timeout / network error -> try next model
+                    lastCode = -1
+                    raw = e.message.orEmpty()
+                    continue
                 }
-                if (ok || lastCode != 404) break
+                if (ok || (lastCode != 404 && lastCode != 503)) break
             }
             run {
                 if (!ok) {
@@ -215,7 +223,10 @@ class HybridGeminiAiRepository(
                         JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
                     } catch (_: Exception) { "" }
                     return@withContext Result.failure(
-                        IllegalStateException("Gemini HTTP $lastCode ${detail.take(120)}".trim())
+                        IllegalStateException(
+                            if (lastCode == -1) "Network/timeout: ${raw.take(100)}"
+                            else "Gemini HTTP $lastCode ${detail.take(120)}".trim()
+                        )
                     )
                 }
                 val json = JSONObject(raw)
