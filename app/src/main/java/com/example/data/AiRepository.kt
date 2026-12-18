@@ -77,6 +77,9 @@ data class CoachingAdjustment(
     val updatedScore: Int
 )
 
+// Gemini 2.5 models were retired for most keys (HTTP 404). Newest first.
+private val GEMINI_MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash")
+
 fun resolveGeminiApiKey(settings: UserSettings): String {
     val userEntered = settings.geminiApiKey.trim()
     if (userEntered.isNotEmpty()) return userEntered
@@ -170,7 +173,6 @@ class HybridGeminiAiRepository(
         expectJson: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
             val root = JSONObject().apply {
                 put(
                     "contents",
@@ -189,16 +191,32 @@ class HybridGeminiAiRepository(
                 }
             }
             val body = root.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("x-goog-api-key", apiKey)
-                .post(body)
-                .build()
-
-            httpClient.newCall(request).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(IllegalStateException("Gemini HTTP ${resp.code}"))
+            var raw = ""
+            var lastCode = 0
+            var ok = false
+            // 404 = model retired/unavailable -> automatically try the next model
+            for (model in GEMINI_MODELS) {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+                val request = Request.Builder()
+                    .url(url)
+                    .addHeader("x-goog-api-key", apiKey)
+                    .post(body)
+                    .build()
+                httpClient.newCall(request).execute().use { r ->
+                    lastCode = r.code
+                    raw = r.body?.string().orEmpty()
+                    ok = r.isSuccessful
+                }
+                if (ok || lastCode != 404) break
+            }
+            run {
+                if (!ok) {
+                    val detail = try {
+                        JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
+                    } catch (_: Exception) { "" }
+                    return@withContext Result.failure(
+                        IllegalStateException("Gemini HTTP $lastCode ${detail.take(120)}".trim())
+                    )
                 }
                 val json = JSONObject(raw)
                 val candidates = json.optJSONArray("candidates")
