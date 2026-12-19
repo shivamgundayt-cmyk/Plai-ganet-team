@@ -35,6 +35,7 @@ sealed interface PriyaCommandAction {
     data class DelegateTask(val agentId: String, val taskTitle: String) : PriyaCommandAction
     data object CheckInstagramSummary : PriyaCommandAction
     data object CheckYouTubeSummary : PriyaCommandAction
+    data class WebSearch(val query: String) : PriyaCommandAction
 }
 
 data class AgentOrchestrationResult(
@@ -78,6 +79,7 @@ data class CoachingAdjustment(
 )
 
 // Gemini 2.5 models were retired for most keys (HTTP 404). Newest first.
+private val GEMINI_IMAGE_MODELS = listOf("gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-2.5-flash-image")
 private val GEMINI_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash")
 
 fun resolveGeminiApiKey(settings: UserSettings): String {
@@ -137,6 +139,14 @@ interface AiRepository {
         currentScore: Int,
         settings: UserSettings
     ): CoachingAdjustment
+
+    /** Gemini image model se thumbnail image (PNG/JPEG bytes). */
+    suspend fun generateThumbnailImage(prompt: String, settings: UserSettings): Result<ByteArray> =
+        Result.failure(IllegalStateException("Gemini key nahi hai"))
+
+    /** Gemini + Google Search se live internet jawab. */
+    suspend fun searchWebAnswer(query: String, settings: UserSettings): Result<String> =
+        Result.failure(IllegalStateException("Gemini key nahi hai"))
 }
 
 /**
@@ -171,7 +181,8 @@ class HybridGeminiAiRepository(
     private suspend fun callGemini(
         apiKey: String,
         prompt: String,
-        expectJson: Boolean = false
+        expectJson: Boolean = false,
+        useSearch: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val root = JSONObject().apply {
@@ -189,6 +200,9 @@ class HybridGeminiAiRepository(
                         "generationConfig",
                         JSONObject().put("responseMimeType", "application/json")
                     )
+                }
+                if (useSearch) {
+                    put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
                 }
             }
             val body = root.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -289,7 +303,7 @@ class HybridGeminiAiRepository(
             CRITICAL RULES:
             1. NEVER repeat, quote, or restate the user's question/command at the beginning of your reply. Answer directly!
             2. Keep reply concise (1-3 natural spoken sentences) so it sounds great via Text-to-Speech.
-            3. Pick the right intent from: NONE, START_MEETING, GENERATE_REPORT, OPEN_YOUTUBE, OPEN_INSTAGRAM, OPEN_CAMERA, PLAY_MUSIC, CHECK_BATTERY, READ_NOTIFICATIONS, SET_REMINDER, REQUEST_RECORDING, COACH_AGENT, DELEGATE_TASK, CHECK_INSTAGRAM, CHECK_YOUTUBE.
+            3. Pick the right intent from: NONE, START_MEETING, GENERATE_REPORT, OPEN_YOUTUBE, OPEN_INSTAGRAM, OPEN_CAMERA, PLAY_MUSIC, CHECK_BATTERY, READ_NOTIFICATIONS, SET_REMINDER, REQUEST_RECORDING, COACH_AGENT, DELEGATE_TASK, CHECK_INSTAGRAM, CHECK_YOUTUBE, WEB_SEARCH.
 
             Recent context:
             $historyBlock
@@ -299,7 +313,7 @@ class HybridGeminiAiRepository(
             Return strict JSON:
             {
               "respondingAgentId": "priya|aarohi|meera|kiara|anaya|riya|sana|nisha",
-              "intent": "NONE|START_MEETING|GENERATE_REPORT|OPEN_YOUTUBE|OPEN_INSTAGRAM|OPEN_CAMERA|PLAY_MUSIC|CHECK_BATTERY|READ_NOTIFICATIONS|SET_REMINDER|REQUEST_RECORDING|COACH_AGENT|DELEGATE_TASK|CHECK_INSTAGRAM|CHECK_YOUTUBE",
+              "intent": "NONE|START_MEETING|GENERATE_REPORT|OPEN_YOUTUBE|OPEN_INSTAGRAM|OPEN_CAMERA|PLAY_MUSIC|CHECK_BATTERY|READ_NOTIFICATIONS|SET_REMINDER|REQUEST_RECORDING|COACH_AGENT|DELEGATE_TASK|CHECK_INSTAGRAM|CHECK_YOUTUBE|WEB_SEARCH",
               "taskTitle": "optional short task title if DELEGATE_TASK",
               "replyText": "direct reply without repeating the user's command"
             }
@@ -329,6 +343,7 @@ class HybridGeminiAiRepository(
                         "DELEGATE_TASK" -> PriyaCommandAction.DelegateTask(agentId, taskTitle)
                         "CHECK_INSTAGRAM" -> PriyaCommandAction.CheckInstagramSummary
                         "CHECK_YOUTUBE" -> PriyaCommandAction.CheckYouTubeSummary
+                        "WEB_SEARCH" -> PriyaCommandAction.WebSearch(command)
                         else -> PriyaCommandAction.None
                     }
                     AgentOrchestrationResult(
@@ -356,6 +371,71 @@ class HybridGeminiAiRepository(
             }
         )
     }
+
+    override suspend fun searchWebAnswer(query: String, settings: UserSettings): Result<String> {
+        val apiKey = resolveGeminiApiKey(settings)
+        if (apiKey.isBlank()) return Result.failure(IllegalStateException("Gemini key nahi hai"))
+        val prompt = """
+            Internet par search karke is sawal ka sahi, taaza jawab do.
+            Language: ${languageInstruction(settings.voiceLanguage)}.
+            Jawab 3-4 chhote sentences mein do, kyunki ye bolkar sunaya jaayega. No markdown, no emojis.
+            Sawal: $query
+        """.trimIndent()
+        return callGemini(apiKey, prompt, useSearch = true)
+    }
+
+    override suspend fun generateThumbnailImage(prompt: String, settings: UserSettings): Result<ByteArray> =
+        withContext(Dispatchers.IO) {
+            val apiKey = resolveGeminiApiKey(settings)
+            if (apiKey.isBlank()) {
+                return@withContext Result.failure(IllegalStateException("Gemini key nahi hai"))
+            }
+            val body = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("TEXT").put("IMAGE")))
+            }
+            val imgClient = httpClient.newBuilder()
+                .readTimeout(120, TimeUnit.SECONDS)
+                .callTimeout(130, TimeUnit.SECONDS)
+                .build()
+            var lastErr = "image model nahi mila"
+            for (model in GEMINI_IMAGE_MODELS) {
+                try {
+                    val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+                    val req = Request.Builder()
+                        .url(url)
+                        .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                    imgClient.newCall(req).execute().use { r ->
+                        val raw = r.body?.string().orEmpty()
+                        if (r.isSuccessful) {
+                            val parts = JSONObject(raw).optJSONArray("candidates")
+                                ?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                            if (parts != null) {
+                                for (i in 0 until parts.length()) {
+                                    val part = parts.optJSONObject(i) ?: continue
+                                    val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
+                                    val data = inline?.optString("data").orEmpty()
+                                    if (data.isNotEmpty()) {
+                                        val bytes = android.util.Base64.decode(data, android.util.Base64.DEFAULT)
+                                        return@withContext Result.success(bytes)
+                                    }
+                                }
+                            }
+                            lastErr = "$model: image wapas nahi aayi"
+                        } else {
+                            val msg = try {
+                                JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
+                            } catch (e: Exception) { "" }
+                            lastErr = "HTTP ${r.code} ${msg.take(100)}".trim()
+                        }
+                    }
+                } catch (e: java.io.IOException) {
+                    lastErr = "Network/timeout: ${e.message.orEmpty().take(80)}"
+                }
+            }
+            Result.failure(IllegalStateException(lastErr))
+        }
 
     override suspend fun chatWithAgent(
         agent: AiAgentProfile,
