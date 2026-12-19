@@ -198,6 +198,12 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastThumbnailPath = MutableStateFlow<String?>(null)
     val lastThumbnailPath: StateFlow<String?> = _lastThumbnailPath.asStateFlow()
 
+    // Voice se bani thumbnail ka preview (save/discard se pehle) aur "ban rahi hai" status
+    private val _pendingThumbnailPath = MutableStateFlow<String?>(null)
+    val pendingThumbnailPath: StateFlow<String?> = _pendingThumbnailPath.asStateFlow()
+    private val _thumbnailBusy = MutableStateFlow(false)
+    val thumbnailBusy: StateFlow<Boolean> = _thumbnailBusy.asStateFlow()
+
     // Phone Control
     private val _telemetry = MutableStateFlow(phoneEngine.readDeviceTelemetry())
     val telemetry: StateFlow<DeviceTelemetry> = _telemetry.asStateFlow()
@@ -409,6 +415,9 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
                     message = trimmed
                 )
             )
+            if (handleLocalMediaCommand(trimmed, currentSettings, speakReply)) {
+                return@launch
+            }
             _isThinking.value = true
             val result = aiRepo.routeAndRespond(
                 command = trimmed,
@@ -448,6 +457,159 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+
+    // ---------- Voice se Thumbnail / Save / Web search (seedha, bina AI-routing ke) ----------
+
+    private fun anyOf(text: String, vararg words: String) = words.any { text.contains(it) }
+
+    private fun isThumbnailCommand(t: String) =
+        anyOf(t, "thumbnail", "thumbnel", "thumb nail", "थंबनेल", "थम्बनेल", "थंब नेल")
+
+    private fun isSaveCommand(t: String) =
+        anyOf(t, "save", "सेव", "sev kar", "gallery", "गैलरी", "रख लो", "rakh lo", "download")
+
+    private fun isDiscardCommand(t: String) =
+        anyOf(t, "cancel", "discard", "hata do", "हटा दो", "delete", "डिलीट", "nahi chahiye", "नहीं चाहिए", "rehne do", "रहने दो")
+
+    private fun isWebSearchCommand(t: String) =
+        anyOf(t, "search", "सर्च", "dhundh", "dhoondh", "ढूंढ", "ढूँढ", "khoj", "खोज", "google", "गूगल", "internet", "इंटरनेट", "net par", "net pe", "नेट पर", "नेट पे")
+
+    private suspend fun postReply(agentId: String, text: String) {
+        val s = settings.value
+        val agent = PriyaTeamRegistry.byId(agentId)
+        dao.insertMessage(
+            ChatMessageEntity(
+                channelId = "priya_main",
+                senderId = agent.id,
+                senderName = if (agent.id == PriyaTeamRegistry.ID_PRIYA) s.assistantName else agent.name,
+                message = text
+            )
+        )
+    }
+
+    private fun speakFinal(agentId: String, text: String) {
+        val agent = PriyaTeamRegistry.byId(agentId)
+        speakAsAgent(agent, text) {
+            if (settings.value.continuousVoiceMode) {
+                viewModelScope.launch {
+                    delay(350)
+                    if (settings.value.continuousVoiceMode) {
+                        voiceEngine.startListening(
+                            localeTag = settings.value.voiceLanguage.localeTag,
+                            onResult = { next -> sendCommandToPriya(next, speakReply = true) },
+                            onError = { _statusBanner.value = it }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** true = command yahin handle ho gaya. */
+    private suspend fun handleLocalMediaCommand(
+        command: String,
+        currentSettings: UserSettings,
+        speakReply: Boolean
+    ): Boolean {
+        val t = command.lowercase()
+        val pending = _pendingThumbnailPath.value
+
+        if (pending != null && isSaveCommand(t) && !isThumbnailCommand(t)) {
+            val ok = saveThumbnailToGallery()
+            val msg = if (ok) "Thumbnail aapki Gallery mein save ho gayi hai, Pictures ke PriyaThumbnails folder mein."
+            else "Thumbnail save nahi ho payi, dobara try karo."
+            postReply(PriyaTeamRegistry.ID_KIARA, msg)
+            if (speakReply) speakFinal(PriyaTeamRegistry.ID_KIARA, msg)
+            return true
+        }
+        if (pending != null && isDiscardCommand(t) && !isThumbnailCommand(t)) {
+            _pendingThumbnailPath.value = null
+            val msg = "Theek hai, thumbnail hata di."
+            postReply(PriyaTeamRegistry.ID_KIARA, msg)
+            if (speakReply) speakFinal(PriyaTeamRegistry.ID_KIARA, msg)
+            return true
+        }
+        if (isThumbnailCommand(t)) {
+            runVoiceThumbnail(command, currentSettings, speakReply)
+            return true
+        }
+        if (isWebSearchCommand(t)) {
+            val wait = "Internet par dhundh rahi hoon, ek minute."
+            postReply(PriyaTeamRegistry.ID_SANA, wait)
+            if (speakReply) speakAsAgent(PriyaTeamRegistry.byId(PriyaTeamRegistry.ID_SANA), wait)
+            _isThinking.value = true
+            val answer = aiRepo.searchWebAnswer(command, currentSettings).getOrElse {
+                "Internet search nahi ho paya (${it.message}). Net aur Gemini key check karo."
+            }
+            _isThinking.value = false
+            postReply(PriyaTeamRegistry.ID_SANA, answer)
+            if (speakReply) speakFinal(PriyaTeamRegistry.ID_SANA, answer)
+            return true
+        }
+        return false
+    }
+
+    private suspend fun runVoiceThumbnail(command: String, currentSettings: UserSettings, speakReply: Boolean) {
+        val wait = "Thumbnail bana rahi hoon, 30 se 60 second lagenge. Ban jaaye to screen par dikha dungi."
+        postReply(PriyaTeamRegistry.ID_KIARA, wait)
+        if (speakReply) speakAsAgent(PriyaTeamRegistry.byId(PriyaTeamRegistry.ID_KIARA), wait)
+        _thumbnailBusy.value = true
+        _pendingThumbnailPath.value = null
+        var finalMsg = ""
+        try {
+            val imagePrompt = "Create an eye-catching YouTube thumbnail, 16:9 landscape, 1280x720, " +
+                "vibrant high-contrast colors, bold big readable text (max 3-4 words), professional look. " +
+                "Request from the creator: $command"
+            val img = aiRepo.generateThumbnailImage(imagePrompt, currentSettings)
+            var file = img.getOrNull()?.let { thumbnailEngine.saveImageBytes(it) }
+            var note = ""
+            if (file == null) {
+                // AI image na bani to local branded design bana do
+                val concept = aiRepo.generateThumbnailConcept(command.take(80), "Bold", currentSettings)
+                file = thumbnailEngine.createBrandedThumbnailPng(
+                    headline = concept.headlineText,
+                    subLabel = "KIARA DESIGN"
+                )
+                note = " (AI image nahi ban payi: ${img.exceptionOrNull()?.message.orEmpty().take(90)}. Isliye simple design banaya.)"
+            }
+            val outFile: File = file
+            _lastThumbnailPath.value = outFile.absolutePath
+            _pendingThumbnailPath.value = outFile.absolutePath
+            dao.insertMediaProject(
+                MediaProjectEntity(
+                    title = command.take(40),
+                    projectType = "THUMBNAIL",
+                    agentId = PriyaTeamRegistry.ID_KIARA,
+                    filePath = outFile.absolutePath,
+                    details = "Voice command se bani"
+                )
+            )
+            finalMsg = "Thumbnail ban gayi, screen par preview dekho. Save karna ho to bolo save kar do, nahi chahiye to bolo hata do.$note"
+        } catch (e: Exception) {
+            finalMsg = "Thumbnail nahi ban payi: ${e.message.orEmpty().take(100)}"
+        } finally {
+            _thumbnailBusy.value = false
+        }
+        postReply(PriyaTeamRegistry.ID_KIARA, finalMsg)
+        if (speakReply) speakFinal(PriyaTeamRegistry.ID_KIARA, finalMsg)
+    }
+
+    fun saveThumbnailToGallery(): Boolean {
+        val path = _pendingThumbnailPath.value ?: return false
+        val file = File(path)
+        if (!file.exists()) return false
+        val ok = thumbnailEngine.saveToGallery(file)
+        if (ok) {
+            _pendingThumbnailPath.value = null
+            _statusBanner.value = "Thumbnail Gallery mein save ho gayi."
+        }
+        return ok
+    }
+
+    fun discardPendingThumbnail() {
+        _pendingThumbnailPath.value = null
     }
 
     private suspend fun executeCommandAction(
@@ -563,6 +725,11 @@ class PriyaViewModel(application: Application) : AndroidViewModel(application) {
                         it.platform == "INSTAGRAM" && it.status == TaskStatus.AWAITING_APPROVAL.name
                     }
                     "Instagram par $count recent comments fetch hue hain aur $pendingDrafts reply approval pending hain."
+                }
+            }
+            is PriyaCommandAction.WebSearch -> {
+                aiRepo.searchWebAnswer(action.query, currentSettings).getOrElse {
+                    "Internet search nahi ho paya (${it.message}). Net aur Gemini key check karo."
                 }
             }
             PriyaCommandAction.CheckYouTubeSummary -> {

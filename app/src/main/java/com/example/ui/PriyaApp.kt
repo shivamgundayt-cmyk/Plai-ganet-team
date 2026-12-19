@@ -38,6 +38,14 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TaskAlt
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -232,6 +240,52 @@ fun PriyaApp(
     val isRecordingAudio by viewModel.isRecordingAudio.collectAsStateWithLifecycle()
     val lastRecordingPath by viewModel.lastRecordingPath.collectAsStateWithLifecycle()
     val showRecordingApprovalDialog by viewModel.showRecordingApprovalDialog.collectAsStateWithLifecycle()
+
+    val pendingThumbnailPath by viewModel.pendingThumbnailPath.collectAsStateWithLifecycle()
+    val thumbnailBusy by viewModel.thumbnailBusy.collectAsStateWithLifecycle()
+
+    if (thumbnailBusy) {
+        AlertDialog(
+            onDismissRequest = { },
+            confirmButton = { },
+            title = { Text("Kiara thumbnail bana rahi hai...") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.width(16.dp))
+                    Text("30-60 second lag sakte hain. Ban jaaye to yahin preview dikhega.")
+                }
+            }
+        )
+    }
+
+    pendingThumbnailPath?.let { path ->
+        val bitmap = remember(path) { BitmapFactory.decodeFile(path) }
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Thumbnail Preview") },
+            text = {
+                Column {
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap.asImageBitmap(),
+                            contentDescription = "Thumbnail preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("Save karna ho to \"save kar do\" bolo ya neeche button dabao.")
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.saveThumbnailToGallery() }) { Text("Gallery mein Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.discardPendingThumbnail() }) { Text("Hata do") }
+            }
+        )
+    }
 
     var showMoreDepartmentsSheet by remember { mutableStateOf(false) }
 
