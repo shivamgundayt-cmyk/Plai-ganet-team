@@ -78,7 +78,7 @@ data class CoachingAdjustment(
 )
 
 // Gemini 2.5 models were retired for most keys (HTTP 404). Newest first.
-private val GEMINI_MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash")
+private val GEMINI_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash")
 
 fun resolveGeminiApiKey(settings: UserSettings): String {
     val userEntered = settings.geminiApiKey.trim()
@@ -197,10 +197,9 @@ class HybridGeminiAiRepository(
             var ok = false
             // 404 = model retired/unavailable -> automatically try the next model
             for (model in GEMINI_MODELS) {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
                 val request = Request.Builder()
                     .url(url)
-                    .addHeader("x-goog-api-key", apiKey)
                     .post(body)
                     .build()
                 try {
@@ -215,13 +214,13 @@ class HybridGeminiAiRepository(
                     raw = e.message.orEmpty()
                     continue
                 }
-                if (ok || (lastCode != 404 && lastCode != 503)) break
+                if (ok || (lastCode != 404 && lastCode != 503 && lastCode != 429)) break
             }
             run {
                 if (!ok) {
                     val detail = try {
                         JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
-                    } catch (_: Exception) { "" }
+                    } catch (e: Exception) { "" }
                     return@withContext Result.failure(
                         IllegalStateException(
                             if (lastCode == -1) "Network/timeout: ${raw.take(100)}"
@@ -230,15 +229,19 @@ class HybridGeminiAiRepository(
                     )
                 }
                 val json = JSONObject(raw)
-                val candidates = json.optJSONArray("candidates")
-                val text = candidates
+                val partsArr = json.optJSONArray("candidates")
                     ?.optJSONObject(0)
                     ?.optJSONObject("content")
                     ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text")
-                    .orEmpty()
-                    .trim()
+                val sb = StringBuilder()
+                if (partsArr != null) {
+                    for (i in 0 until partsArr.length()) {
+                        val part = partsArr.optJSONObject(i) ?: continue
+                        if (part.optBoolean("thought", false)) continue
+                        sb.append(part.optString("text", ""))
+                    }
+                }
+                val text = sb.toString().trim()
                 if (text.isBlank()) {
                     Result.failure(IllegalStateException("Empty Gemini response"))
                 } else {
